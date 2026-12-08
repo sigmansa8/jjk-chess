@@ -3246,6 +3246,157 @@ click=function(i){
 
   if(pb) pb.addEventListener('click',()=>{stopMqtt();botBtn.disabled=false;document.getElementById('new').disabled=false;});
 })();
+(function(){
+  const hb=document.getElementById('netHostBtn'),jb=document.getElementById('netJoinBtn'),
+        ci=document.getElementById('netCodeInp'),st=document.getElementById('netStat'),
+        ov=document.getElementById('menuOv');
+  if(!hb||!jb||!st) return;
+
+  let cl=null,rm=null,rl=null,uid=Math.random().toString(36).slice(2,9);
+  let step=0,ackTimer=null,lastSent=null;
+
+  const syncBtn=document.createElement('button');
+  syncBtn.textContent='🔄 Синхр.';
+  syncBtn.style.display='none';
+  document.getElementById('new').parentNode.appendChild(syncBtn);
+
+  function clearAck(){if(ackTimer){clearInterval(ackTimer);ackTimer=null;}}
+  function stopNet(){
+    clearAck();
+    if(cl){try{cl.end(true);}catch(e){}}
+    cl=null;rm=null;rl=null;syncBtn.style.display='none';
+  }
+
+  function pub(obj){
+    if(cl&&cl.connected&&rm){
+      cl.publish('jjk-chess-v2/'+rm,JSON.stringify({...obj,from:uid}),{qos:1});
+    }
+  }
+
+  function pushState(){
+    step++;
+    const payload={type:'sync',step,state:cur(),lastMove:lastMove[lastMove.length-1]||null};
+    lastSent=payload;
+    pub(payload);
+    clearAck();
+    ackTimer=setInterval(()=>{if(lastSent) pub(lastSent);},2000);
+  }
+
+  function connectNet(code,r){
+    if(typeof mqtt==='undefined'){st.textContent='Сеть грузится, нажмите через 2 сек...';return;}
+    stopNet();
+    rm=code;rl=r;step=0;lastSent=null;
+    st.textContent=r==='w'?'Создание комнаты...':'Подключение к '+code+'...';
+    const url=['wss:/','broker.emqx.io:8084','mqtt'].join('/');
+    cl=mqtt.connect(url,{connectTimeout:6000,reconnectPeriod:1500,keepalive:15});
+
+    cl.on('connect',()=>{
+      cl.subscribe('jjk-chess-v2/'+rm,{qos:1});
+      if(rl==='w'){
+        st.innerHTML='Код комнаты: <b style="font-size:1.25rem;color:#fff;letter-spacing:.1em">'+rm+'</b> — ждём друга...';
+      } else {
+        pub({type:'join'});
+      }
+    });
+
+    cl.on('reconnect',()=>{
+      if(rl&&ov.classList.contains('hide')){
+        cl.subscribe('jjk-chess-v2/'+rm,{qos:1});
+        pub({type:'reqSync'});
+      }
+    });
+
+    cl.on('message',(t,m)=>{
+      let d;try{d=JSON.parse(m.toString());}catch(e){return;}
+      if(!d||d.from===uid) return;
+
+      if(d.type==='join'&&rl==='w'){
+        botLvl=0;botBtn.textContent='Онлайн: Маги';
+        ov.classList.add('hide');syncBtn.style.display='';
+        newGame();pushState();
+      }
+      if(d.type==='reqSync'&&lastSent&&cur().turn!==rl){
+        pub(lastSent);
+      }
+      if(d.type==='ack'&&d.step===step){
+        clearAck();lastSent=null;
+      }
+      if(d.type==='sync'){
+        pub({type:'ack',step:d.step});
+        if(d.step<=step) return;
+        step=d.step;
+        if(rl==='b'&&!ov.classList.contains('hide')){
+          botLvl=0;botBtn.textContent='Онлайн: Проклятия';
+          ov.classList.add('hide');syncBtn.style.display='';
+        }
+        hist=[d.state];
+        lastMove=[d.lastMove||null];
+        mode=null;sel=null;
+        moves=legal(cur());
+        render();
+      }
+    });
+
+    cl.on('error',()=>{st.textContent='Ошибка сети, переподключение...';});
+  }
+
+  hb.onclick=()=>connectNet(String(Math.floor(1000+Math.random()*9000)),'w');
+  jb.onclick=()=>{
+    const c=ci.value.trim();
+    if(c.length!==4){st.textContent='Введите 4 цифры кода';return;}
+    connectNet(c,'b');
+  };
+  syncBtn.onclick=()=>{
+    if(lastSent) pub(lastSent);
+    else pub({type:'reqSync'});
+  };
+
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden&&rl&&cl){
+      if(lastSent) pub(lastSent);
+      else pub({type:'reqSync'});
+    }
+  });
+
+  const _clickNet2=click;
+  click=function(i){
+    if(rl&&cur().turn!==rl) return;
+    const l0=hist.length,i0=cur().inf||0,s0=cur().sInf||0;
+    _clickNet2(i);
+    if(rl&&(hist.length!==l0||(cur().inf||0)!==i0||(cur().sInf||0)!==s0)) pushState();
+  };
+
+  const _skillsNet2=renderSkills;
+  renderSkills=function(){
+    _skillsNet2();
+    if(rl){
+      const el=document.getElementById('skills');
+      if(cur().turn!==rl){
+        el.innerHTML='<span style="color:var(--muted);font-size:.9rem">Ожидание хода соперника...</span>';
+      } else {
+        [...el.querySelectorAll('button')].forEach(b=>{
+          const orig=b.onclick;
+          if(orig) b.onclick=()=>{
+            const l0=hist.length,i0=cur().inf||0,s0=cur().sInf||0;
+            orig();
+            if(hist.length!==l0||(cur().inf||0)!==i0||(cur().sInf||0)!==s0) pushState();
+          };
+        });
+      }
+    }
+  };
+
+  const _renderNet2=render;
+  render=function(){
+    _renderNet2();
+    if(rl){
+      document.getElementById('undo').disabled=true;
+      document.getElementById('new').disabled=true;
+      botBtn.disabled=true;
+      if(moves.length>0) statusEl.textContent+=(cur().turn===rl?' (Ваш ход)':' (Ход соперника)');
+    }
+  };
+})();
 
 
 </script>
